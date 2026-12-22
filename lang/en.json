@@ -4,8 +4,8 @@
       "Item": {
         "attack": {
           "maneuver": {
-            "Single": "Combat Maneuver",
-            "Plural": "Combat Maneuvers"
+            "one": "Combat Maneuver",
+            "many": "Combat Maneuvers"
           }
         }
       }
@@ -15,20 +15,7 @@
     "Section": "Combat Maneuvers",
     "Generic": "Generic",
     "GenericHint": "Untyped: broad CMB bonuses only, against plain CMD.",
-    "Maneuvers": {
-      "bullRush": "Bull Rush",
-      "dirtyTrick": "Dirty Trick",
-      "disarm": "Disarm",
-      "drag": "Drag",
-      "grapple": "Grapple",
-      "overrun": "Overrun",
-      "reposition": "Reposition",
-      "steal": "Steal",
-      "sunder": "Sunder",
-      "trip": "Trip"
-    },
     "Target": {
-      "CMB": "CMB ({maneuver})",
       "CMD": "CMD vs. {maneuver}",
       "FFCMD": "Flat-Footed CMD vs. {maneuver}"
     },
@@ -39,25 +26,38 @@
     },
     "Prompt": {
       "Title": "Combat Maneuver",
-      "TitleFor": "Combat Maneuver — {name}",
+      "TitleFor": "Combat Maneuver – {name}",
       "Filter": "Filter maneuvers",
       "NoMatch": "No matching maneuver.",
+      "With": "Weapon used",
+      "Unarmed": "Unarmed",
       "Customized": "Has a customized item"
     },
     "Editor": {
       "Title": "Manage Combat Maneuvers",
       "Open": "Manage combat maneuvers",
-      "TitleFor": "Combat Maneuvers — {name}",
-      "Hint": "Editing or showing a maneuver creates its item.",
-      "Edit": "Edit item",
-      "ShowInCombat": "Show on the combat tab"
+      "TitleFor": "Combat Maneuvers – {name}",
+      "Hint": "Editing a maneuver creates its item, which then shows on the combat tab.",
+      "Edit": "Edit item"
     },
-    "Card": {
-      "CMDvs": "CMD vs. {maneuver}"
+    "Outcome": {
+      "Drop": "Drop {item}",
+      "DropInstead": "Drop {item} Instead",
+      "FallProne": "Fall Prone",
+      "Disarm": "Disarm",
+      "PickOne": "The target drops one item.",
+      "PickTwo": "The target drops up to two items.",
+      "Take": "Pick it up",
+      "NothingHeld": "The target isn't holding anything.",
+      "Dropped": "Dropped: {items}",
+      "Taken": "Taken: {items}",
+      "Prone": "Fell prone",
+      "NoGM": "A GM has to be connected for that.",
+      "Failed": "That didn't work. The console (F12) has the error."
     },
     "Warning": {
       "NoPermission": "You lack permission to modify {name}.",
-      "NoLibWrapper": "PF1 Combat Maneuvers requires libWrapper, which is not active."
+      "NoLibWrapper": "PF1 Combat Maneuvers: libWrapper is not active, so clicking CMB opens no maneuver prompt."
     },
     "Settings": {
       "showGenericOption": {
@@ -66,7 +66,7 @@
       },
       "promptOnCmbClick": {
         "Name": "Prompt on CMB click",
-        "Hint": "Off: clicking CMB rolls a generic maneuver immediately."
+        "Hint": "Off: clicking CMB opens PF1's own attack dialog, with the maneuver as its action."
       },
       "autoSyncTraits": {
         "Name": "Keep maneuver tags in sync",

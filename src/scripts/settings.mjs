@@ -4,6 +4,7 @@
 // per render or per change is cached here and invalidated on updateSetting.
 
 import { MODULE_ID } from './config.mjs';
+import { MIGRATED_SETTING } from './migrate.mjs';
 
 const DEFINITIONS = {
   showGenericOption: { type: Boolean, default: true },
@@ -31,6 +32,8 @@ export function registerSettings() {
       ...def,
     });
   }
+
+  game.settings.register(MODULE_ID, MIGRATED_SETTING, { scope: 'world', config: false, type: Boolean, default: false });
 
   Hooks.on('updateSetting', (doc) => {
     const [namespace, key] = doc.key?.split('.') ?? [];

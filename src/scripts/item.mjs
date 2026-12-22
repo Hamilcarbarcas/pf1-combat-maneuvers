@@ -1,45 +1,64 @@
 // Maneuver identity, lookup, materialization and trait sync.
 //
-// Actors start with no maneuver items at all. Rolling an unmaterialized maneuver
-// builds a throwaway item parented to the actor - the same trick ActorPF#rollAttack
-// already uses - so bonuses, defenses and roll-bonuses targeting all behave exactly
-// as they would for a real one. A real item is created only when the user
-// deliberately customizes something, which is also why there is nothing to migrate
-// between versions and nothing to clean up on uninstall.
+// Which maneuver an item is comes from PF1's own `maneuverType` on its actions.
+//
+// Actors start with no maneuver items. Rolling a maneuver without one builds a throwaway
+// item parented to the actor, the way ActorPF#rollAttack does, so bonuses, defenses and
+// roll-bonuses targeting work as they would for a real one. A real item is created only
+// when the user customizes something.
 
-import { MODULE_ID, MANEUVER_FLAG, SUBTYPE } from './config.mjs';
+import { SUBTYPE } from './config.mjs';
 import { maneuvers } from './registry.mjs';
+import { withWeapon } from './weapons.mjs';
 
-/** Maneuver id carried by an item, or null. */
-export function getManeuverId(item) {
-  return item?.getFlag?.(MODULE_ID, MANEUVER_FLAG) ?? null;
+/**
+ * Maneuver id of an action, or of an item whose actions all do the same maneuver.
+ *
+ * Pass the action whenever one is in use: PF1's CMB roll is one item with an action per
+ * maneuver, and a weapon may carry a trip action beside its attack.
+ *
+ * @param {ItemPF} item
+ * @param {pf1.models.components.Action} [action]
+ * @returns {string|null}
+ */
+export function getManeuverId(item, action = null) {
+  if (action) return (action.isCombatManeuver && action.maneuverType) || null;
+  if (!item?.actions?.size) return null;
+  const ids = new Set([...item.actions].map((a) => (a.isCombatManeuver && a.maneuverType) || null));
+  return ids.size === 1 ? [...ids][0] : null;
 }
 
 /** Is this item a maneuver of any kind, registered or hand-made? */
 export function isManeuverItem(item) {
-  return item?.type === 'attack' && item.system?.subType === SUBTYPE;
+  return item?.type === 'attack' && (item.system?.subType === SUBTYPE || !!getManeuverId(item));
+}
+
+/** Every maneuver item on an actor, hand-made ones included. */
+export function getManeuvers(actor) {
+  if (!actor) return [];
+  return actor.items.filter((i) => isManeuverItem(i) && !i.inContainer);
 }
 
 /**
- * Every maneuver item on an actor.
+ * The materialized item for one maneuver, if the actor has one.
  *
- * Keyed on the subtype rather than the flag, so hand-made maneuvers created with
- * the combat tab's + button count too. This is the handle later features filter on.
+ * With several, such as "Trip" beside a hand-made "Shield Trip", the one still named
+ * after the maneuver is used.
  */
-export function getManeuvers(actor) {
-  if (!actor) return [];
-  return actor.items.filter((i) => isManeuverItem(i));
-}
-
-/** Maneuver items with no registry entry behind them - user-made one-offs. */
-export function getCustomManeuvers(actor) {
-  return getManeuvers(actor).filter((i) => !getManeuverId(i));
-}
-
-/** The materialized item for one maneuver, if the actor has one. */
 export function findManeuverItem(actor, id) {
   if (!actor || !id) return null;
-  return actor.items.find((i) => i.type === 'attack' && getManeuverId(i) === id) ?? null;
+  const items = getManeuvers(actor).filter((i) => getManeuverId(i) === id);
+  if (items.length < 2) return items[0] ?? null;
+  const label = maneuvers.get(id)?.label;
+  return items.find((i) => i.name === label) ?? items[0];
+}
+
+/** Maneuver items the registry's own rows do not cover: one-offs and variants. */
+export function getCustomManeuvers(actor) {
+  return getManeuvers(actor).filter((i) => {
+    const id = getManeuverId(i);
+    return !id || !maneuvers.has(id) || findManeuverItem(actor, id) !== i;
+  });
 }
 
 /** Attack ability for a maneuver: the entry's override, else the actor's CMB ability. */
@@ -52,11 +71,12 @@ function buildAction(actor, entry) {
   const data = {
     name: entry.label,
     actionType: entry.actionType,
+    maneuverType: entry.id,
     ability: { attack: attackAbility(actor, entry) },
     activation: foundry.utils.deepClone(entry.activation),
     notes: foundry.utils.deepClone(entry.notes),
   };
-  return new pf1.components.ItemAction(data).toObject();
+  return new pf1.models.components.Action(data).toObject();
 }
 
 /** Full item data for a maneuver, used for both synthesis and creation. */
@@ -68,17 +88,12 @@ export function buildManeuverData(actor, entry) {
     system: {
       subType: SUBTYPE,
       description: { value: entry.description },
-      // These two are what roll-bonuses matches on. _prepareTraits sorts anything
-      // absent from pf1.config.weaponGroups into the custom set, so the invented
-      // group names work without registering them anywhere.
+      // These two are what roll-bonuses matches on.
       baseTypes: entry.baseType ? [entry.baseType] : [],
       weaponGroups: [...entry.weaponGroups],
       proficient: true,
-      showInQuickbar: false,
-      showInCombat: false,
       actions: [buildAction(actor, entry)],
     },
-    flags: { [MODULE_ID]: { [MANEUVER_FLAG]: entry.id } },
   };
 }
 
@@ -108,112 +123,71 @@ export async function materialize(actor, id) {
 /**
  * The item to roll for a maneuver: the real one if it exists, else a throwaway.
  *
- * Both carry the flag, the base type and the weapon groups, so §4, §5 and §9 of the
- * design behave identically either way.
+ * With `weapon`, one of `maneuverWeapons(actor, id)`: a temporary copy of that weapon carrying
+ * the maneuver's action.
  */
-export function getOrSynthesize(actor, id) {
-  return findManeuverItem(actor, id) ?? synthesize(actor, id);
+export function getOrSynthesize(actor, id, { weapon = null } = {}) {
+  const item = findManeuverItem(actor, id) ?? synthesize(actor, id);
+  return item && weapon ? withWeapon(item, id, weapon) : item;
 }
 
-/** Tag spellings this module wrote before the readable ones, cleared on sync. */
-const LEGACY_GROUPS = ['deftManeuvers', 'powerfulManeuvers'];
-const legacyBaseType = (id) => `cm_${id}`;
-
 /**
- * Every weapon group this module hands out, across all registered maneuvers.
+ * Every weapon group this module hands out.
  *
- * A group in this set but absent from an entry's own list is a stale assignment and
- * gets cleared - otherwise a maneuver that moves between groups, or leaves them
- * entirely, would accumulate both. Groups outside the set were added by the user
- * and are never touched.
+ * A group in this set but absent from an entry's own list is a stale assignment and gets
+ * cleared. Groups outside the set were added by the user and are never touched.
  */
 function managedGroups() {
-  const set = new Set(LEGACY_GROUPS);
+  const set = new Set();
   for (const entry of maneuvers) for (const group of entry.weaponGroups) set.add(group);
   return set;
 }
-
-/**
- * Images this module assigned before it shipped its own.
- *
- * An image is something a user personalizes, so it is only replaced when the
- * current one is a path this module is known to have written - the same rule the
- * tag pruning follows.
- */
-const LEGACY_IMAGES = new Set([
-  'icons/svg/direction.svg',
-  'icons/svg/blind.svg',
-  'icons/svg/sword.svg',
-  'icons/svg/thrust.svg',
-  'icons/svg/upgrade.svg',
-  'icons/svg/falling.svg',
-  'systems/pf1/icons/conditions/grappled.svg',
-  'systems/pf1/icons/actions/divert.svg',
-  'systems/pf1/icons/actions/hand.svg',
-  'systems/pf1/icons/actions/battle-gear.svg',
-]);
-
-const isLegacyImage = (img) =>
-  LEGACY_IMAGES.has(img) || String(img).startsWith('systems/pf1/icons/combat-maneuvers/');
 
 const sameTags = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 const isBlank = (list) => !(list ?? []).some((n) => String(n ?? '').trim());
 
-/**
- * Registry description and notes for fields an item has left empty.
- *
- * Items materialized before the registry carried text have none. Only empty fields
- * are filled, so anything written by hand is never replaced.
- */
-function fillBlankText(item, entry) {
+/** Registry description and notes for fields an item has left empty. */
+function fillBlankText(source, entry) {
   const update = {};
-  const system = item._source.system;
-  if (entry.description && !String(system.description?.value ?? '').trim()) {
+  if (entry.description && !String(source.description?.value ?? '').trim()) {
     update['system.description.value'] = entry.description;
   }
 
-  const actions = foundry.utils.deepClone(system.actions ?? []);
-  const notes = actions[0] ? (actions[0].notes ??= {}) : null;
-  let changed = false;
+  const [actionId, action] = Object.entries(source.actions ?? {})[0] ?? [];
   for (const key of ['effect', 'footer']) {
-    if (!notes || !entry.notes[key].length || !isBlank(notes[key])) continue;
-    notes[key] = [...entry.notes[key]];
-    changed = true;
+    if (!actionId || !entry.notes[key].length || !isBlank(action.notes?.[key])) continue;
+    update[`system.actions.${actionId}.notes.${key}`] = [...entry.notes[key]];
   }
-  if (changed) update['system.actions'] = actions;
   return update;
 }
 
 /**
- * Bring a materialized item's tags back in line with its registry entry.
+ * Bring a maneuver item's tags back in line with its registry entry.
  *
- * Only touches the two trait arrays, a legacy image, and empty description or notes,
- * so a user editing anything else on the item is never fought with. Tags this module used to
- * write are dropped; anything else the user added by hand is left alone, since
- * there is no way to tell a deliberate tag from a stale one.
+ * Touches the two tag lists and an empty description or empty notes, nothing else.
  */
 export async function syncTraits(item) {
   const id = getManeuverId(item);
   const entry = id ? maneuvers.get(id) : null;
   if (!entry || !item.isOwner) return false;
 
+  // Read from source: both lists are Sets once prepared.
+  const source = item._source.system;
   const update = {};
 
-  const baseTypes = (item.system.baseTypes ?? []).filter((t) => t !== legacyBaseType(id));
-  if (entry.baseType && !baseTypes.includes(entry.baseType)) baseTypes.push(entry.baseType);
-  if (!sameTags(baseTypes, item.system.baseTypes ?? [])) update['system.baseTypes'] = baseTypes;
+  const baseTypes = [...(source.baseTypes ?? [])];
+  if (entry.baseType && !baseTypes.includes(entry.baseType)) {
+    update['system.baseTypes'] = [...baseTypes, entry.baseType];
+  }
 
-  // system.weaponGroups is an array in source but a trait object after preparation.
-  const source = item._source.system.weaponGroups ?? [];
+  const oldGroups = [...(source.weaponGroups ?? [])];
   const managed = managedGroups();
-  const groups = source.filter((g) => !managed.has(g));
+  const groups = oldGroups.filter((g) => !managed.has(g) || entry.weaponGroups.includes(g));
   for (const g of entry.weaponGroups) if (!groups.includes(g)) groups.push(g);
-  if (!sameTags(groups, source)) update['system.weaponGroups'] = groups;
+  if (!sameTags(groups, oldGroups)) update['system.weaponGroups'] = groups;
 
-  if (entry.img && item.img !== entry.img && isLegacyImage(item.img)) update.img = entry.img;
-
-  Object.assign(update, fillBlankText(item, entry));
+  Object.assign(update, fillBlankText(source, entry));
 
   if (foundry.utils.isEmpty(update)) return false;
   await item.update(update);

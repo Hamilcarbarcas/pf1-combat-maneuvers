@@ -1,86 +1,63 @@
 // Per-maneuver CMB and CMD.
 //
-// CMB rides PF1's existing context-change machinery: `cmb.<id>` is pulled into the
-// attack roll through getContextStack, exactly as v12 does it, and also lands in a
-// flat `attributes.cmb.<id>` bucket that PF1's own stacking rules fill for us.
+// CMB is PF1's own: `cmb.<id>` is a change target, a data path, and part of the attack
+// roll's context. Only its readers live here.
 //
-// CMD is stored as a *delta from generic CMD*, never as a standalone total. v11
-// assembles CMD from three unlike places: a seeded 10 in _resetInherentTotals, a
-// pile of `cmd`-targeted changes, and a direct mutation for Dex inside
-// prepareSpecificDerivedData - which runs *after* applyChanges. Storing a delta
-// means none of that needs mirroring: base, BAB, Str, energy drain, size and Dex
-// are all already inside cmd.total by the time anything reads a maneuver's value,
-// and the totals below are live getters, so the ordering cannot bite.
+// PF1 has a single CMD. A maneuver's CMD is stored as a difference from it, never as a
+// total: PF1 assembles CMD in several steps, some of them after changes are applied. The
+// totals are getters that read cmd.total when asked, so the order does not matter.
 
-import { MODULE_ID, MANEUVER_FLAG, CMD_PATH } from './config.mjs';
+import { CMD_PATH } from './config.mjs';
 import { maneuvers } from './registry.mjs';
 
 /** Bonus types that PF1 applies to normal CMD only, never to flat-footed. */
 const NORMAL_ONLY = ['dodge', 'haste'];
 
-/**
- * Map this mod's change targets onto actor data paths.
- *
- * Mirrors PF1's own dodge/haste carve-out for CMD: a `cmd` change writes both the
- * normal and flat-footed values unless it is dodge or haste, and `ffcmd` writes
- * only the flat-footed one.
- */
-function onGetChangeFlat(result, target, modifierType, value, actor) {
-  if (typeof target !== 'string') return;
-  const sep = target.indexOf('.');
-  if (sep < 0) return;
-
-  const key = target.slice(0, sep);
-  const id = target.slice(sep + 1);
-  if (!maneuvers.has(id)) return;
-
-  switch (key) {
-    case 'cmb':
-      result.push(`system.attributes.cmb.${id}`);
-      break;
-    case 'cmd':
-      result.push(`system.${CMD_PATH}.${id}.delta`);
-      if (!NORMAL_ONLY.includes(modifierType)) result.push(`system.${CMD_PATH}.${id}.ffDelta`);
-      break;
-    case 'ffcmd':
-      result.push(`system.${CMD_PATH}.${id}.ffDelta`);
-      break;
+/** A change slot shaped like PF1's own (documents/actor.mjs, createOverride). */
+function emptySlot() {
+  const slot = { add: Object.create(null), set: Object.create(null) };
+  for (const type of Object.keys(pf1.config.bonusTypes)) {
+    slot.add[type] = { value: null, sources: [] };
+    slot.set[type] = { value: null, sources: [] };
   }
+  return slot;
 }
 
 /**
- * Seed the per-maneuver buckets and define the live total getters.
+ * Map `cmd.<id>` and `ffcmd.<id>` onto actor data paths.
  *
- * Wraps _resetInherentTotals rather than _getInherentTotalsKeys so the seeding and
- * the getter definition happen together: PF1 rebuilds `system` from source on every
- * prepareData, so the getters have to be re-attached each pass anyway.
+ * Follows PF1's rule for CMD: a `cmd` change writes both the normal and the flat-footed
+ * value unless it is dodge or haste, and `ffcmd` writes only the flat-footed one.
+ *
+ * PF1 skips a change whose path has no slot in `actor.changeOverrides`, and builds the
+ * slots without calling this hook, so a missing slot is added here.
  */
-function resetInherentTotals(wrapped, ...args) {
-  const result = wrapped(...args);
+function onChangeTargets(target, result, { type, actor } = {}) {
+  if (typeof target !== 'string') return;
+  const [key, id] = target.split('.', 2);
+  if (!id || (key !== 'cmd' && key !== 'ffcmd') || !maneuvers.has(id)) return;
 
-  const system = this.system;
-  const cmd = system?.attributes?.cmd;
-  // Vehicles compute CMD through their own path and are out of scope.
-  if (!cmd || this.type === 'vehicle') return result;
+  const base = `system.${CMD_PATH}.${id}`;
+  const paths = [];
+  if (key === 'cmd') paths.push(`${base}.delta`);
+  if (key === 'ffcmd' || !NORMAL_ONLY.includes(type)) paths.push(`${base}.ffDelta`);
+  result.push(...paths);
 
-  system.attributes.cmb ??= {};
-  const root = (system.attributes.cmd.maneuvers = {});
+  const slots = actor?.changeOverrides;
+  if (slots) for (const path of paths) slots[path] ??= emptySlot();
+}
 
-  for (const entry of maneuvers) {
-    const id = entry.id;
+/** Zero the per-maneuver differences and attach the live totals, on every data preparation. */
+function onPrepareBaseData(actor) {
+  const cmd = actor.system?.attributes?.cmd;
+  // Vehicles compute CMD their own way and are out of scope.
+  if (!cmd || actor.type === 'vehicle') return;
 
-    // Flat display bucket for cmb.<id>; PF1's change application fills it with
-    // correct typed stacking once changeOverrides exist for the path.
-    system.attributes.cmb[id] = 0;
-
+  const root = (cmd.maneuvers = {});
+  for (const id of maneuvers.ids) {
     const node = { delta: 0, ffDelta: 0 };
-    // Enumerable so the values reach roll data through getRollData's deep clone,
-    // which is the point of having them. That makes them visible to anything
-    // walking actor data, though - and a getter-only property throws the moment
-    // something assigns to it, which mergeObject onto a subtree of `system` does
-    // routinely in this ecosystem. The no-op setters absorb that: these are
-    // derived from cmd.total plus the delta, so a write to them is meaningless
-    // and the delta is the thing that was always meant to be written.
+    // Enumerable, so roll data's clone carries the values. The empty setters absorb
+    // code that merges onto actor data, which would throw on a getter-only property.
     Object.defineProperties(node, {
       total: {
         get: () => (cmd.total ?? 0) + node.delta,
@@ -97,28 +74,9 @@ function resetInherentTotals(wrapped, ...args) {
     });
     root[id] = node;
   }
-
-  return result;
 }
 
-/**
- * Pull `cmb.<id>` bonuses into the attack roll for a maneuver item.
- *
- * getContextStack is a plain method with identical source in v11 and v12, and
- * nothing else wraps it. On v12 this becomes a redundant Set.add of a string the
- * system already put there, so it is safe to leave in place through the migration.
- */
-function getContextStack(wrapped, contexts) {
-  const result = wrapped(contexts);
-  if (!result.has('cmb')) return result;
-
-  const id = this.getFlag(MODULE_ID, MANEUVER_FLAG);
-  if (id && maneuvers.has(id)) result.add(`cmb.${id}`);
-
-  return result;
-}
-
-/** Context notes registered against `cmb.<id>`, for the attack card footer. */
+/** Context notes registered against `cmb.<id>`. PF1 puts these on the card itself. */
 export async function getManeuverNotes(actor, id, rollData) {
   if (!actor || !id) return [];
   return (await actor.getContextNotesParsed(`cmb.${id}`, { rollData })) ?? [];
@@ -145,19 +103,6 @@ export function getManeuverCMD(actor, id) {
 }
 
 export function registerChanges() {
-  Hooks.on('pf1GetChangeFlat', onGetChangeFlat);
-
-  libWrapper.register(
-    MODULE_ID,
-    'pf1.documents.actor.ActorPF.prototype._resetInherentTotals',
-    resetInherentTotals,
-    'WRAPPER'
-  );
-
-  libWrapper.register(
-    MODULE_ID,
-    'pf1.documents.item.ItemPF.prototype.getContextStack',
-    getContextStack,
-    'WRAPPER'
-  );
+  Hooks.on('pf1.change.targets', onChangeTargets);
+  Hooks.on('pf1.actor.prepareBaseData', onPrepareBaseData);
 }

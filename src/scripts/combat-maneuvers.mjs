@@ -1,5 +1,4 @@
-// Entry point: register the maneuver registry, the config writes, the wraps, and
-// the public API.
+// Entry point: the maneuver registry, the config writes, the hooks, and the public API.
 
 import { MODULE_ID, registerEarlyConfig, registerChangeTargets } from './config.mjs';
 import { defineGroupedPicker } from '../common/picker/grouped-picker.mjs';
@@ -9,83 +8,82 @@ import {
   getManeuverId,
   getManeuvers,
   findManeuverItem,
+  isManeuverItem,
   materialize,
   synthesize,
   getOrSynthesize,
   syncTraits,
   syncActorTraits,
 } from './item.mjs';
+import { defaultWeapon, maneuverWeapons } from './weapons.mjs';
 import { registerActorSheet } from './sheet-actor.mjs';
-import { registerItemSheet } from './sheet-item.mjs';
 import { registerChat } from './chat.mjs';
+import { migrateManeuvers, migrateWorldOnce } from './migrate.mjs';
 import { registerSettings, setting } from './settings.mjs';
 import { ManeuverPrompt, ManeuverEditor } from './prompt.mjs';
 
-// Everything mechanical registers at `init`.
-//
-// pf1.config.sheetSections has to be written before PF1's own Hooks.once("setup")
-// pass, which stamps id/category/path onto every section. And the data-prep wrap
-// has to be in place before any actor prepares, or the per-maneuver buckets are
-// missing on the first pass.
+const api = {
+  registry: maneuvers,
+  ManeuverOption,
+
+  // Identity and items
+  getManeuverId,
+  getManeuvers,
+  findManeuverItem,
+  materialize,
+  synthesize,
+  getOrSynthesize,
+  syncTraits,
+  syncActorTraits,
+  maneuverWeapons,
+  defaultWeapon,
+
+  // Numbers
+  getManeuverCMB,
+  getManeuverCMD,
+  getManeuverNotes,
+
+  // UI
+  prompt: (actor, token) => ManeuverPrompt.open(actor, token),
+  editor: (actor) => ManeuverEditor.open(actor),
+
+  migrate: migrateManeuvers,
+  setting,
+  MODULE_ID,
+};
+
+// PF1's registries exist by now: the system's own `init` runs first.
 Hooks.once('init', () => {
+  game.pf1CombatManeuvers = api;
   registerDefaults();
   registerSettings();
   registerEarlyConfig();
   defineGroupedPicker();
-
-  if (!game.modules.get('lib-wrapper')?.active) {
-    console.error('[pf1-combat-maneuvers] libWrapper is not active. The module is disabled.');
-    Hooks.once('ready', () =>
-      ui.notifications.error(game.i18n.localize('PF1CM.Warning.NoLibWrapper'), { permanent: true })
-    );
-    return;
-  }
-
   registerChanges();
   registerActorSheet();
-  registerItemSheet();
   registerChat();
+
+  // Independent of module load order, unlike registering in another module's `init`.
+  Hooks.callAll('pf1CombatManeuvers.register', maneuvers);
 });
 
-// Change targets interpolate maneuver names, so they wait for i18n.
-Hooks.once('setup', () => {
-  registerChangeTargets();
-});
+// Change targets contain maneuver names, which are translated by now.
+Hooks.once('setup', () => registerChangeTargets());
 
 Hooks.once('ready', () => {
-  game.pf1CombatManeuvers = {
-    registry: maneuvers,
-    ManeuverOption,
-
-    // Identity and items
-    getManeuverId,
-    getManeuvers,
-    findManeuverItem,
-    materialize,
-    synthesize,
-    getOrSynthesize,
-    syncTraits,
-    syncActorTraits,
-
-    // Numbers
-    getManeuverCMB,
-    getManeuverCMD,
-    getManeuverNotes,
-
-    // UI
-    prompt: (actor, token) => ManeuverPrompt.open(actor, token),
-    editor: (actor) => ManeuverEditor.open(actor),
-
-    setting,
-    MODULE_ID,
-  };
-
-  Hooks.callAll('pf1CombatManeuvers.ready', game.pf1CombatManeuvers);
+  Hooks.callAll('pf1CombatManeuvers.ready', api);
+  migrateWorldOnce().catch((err) => console.error('[pf1-combat-maneuvers] Migration failed', err));
 });
 
-// Keep a materialized item's roll-bonuses tags in step with its registry entry.
-Hooks.on('createItem', (item) => {
-  if (!setting('autoSyncTraits')) return;
-  if (!item.actor || !getManeuverId(item)) return;
+/** Keep a maneuver item's roll-bonuses tags in step with its registry entry. */
+function syncAfterChange(item, userId) {
+  if (userId !== game.user.id || !item.actor || !setting('autoSyncTraits') || !isManeuverItem(item)) return;
   syncTraits(item);
+}
+
+Hooks.on('createItem', (item, _options, userId) => syncAfterChange(item, userId));
+
+// Picking the maneuver type on a hand-made item's action gives it that maneuver's tags.
+Hooks.on('updateItem', (item, changed, _options, userId) => {
+  if (changed.system?.actions) syncAfterChange(item, userId);
 });

@@ -68,13 +68,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-.pf1cm .pf1cm-list .pf1cm-toggle,
 .pf1cm .pf1cm-list .pf1cm-edit {
   flex: 0 0 auto;
-}
-
-.pf1cm .pf1cm-list .pf1cm-toggle input {
-  margin: 0;
 }
 
 .pf1cm .pf1cm-list .pf1cm-empty {
@@ -93,4 +88,47 @@
 .pf1cm-cmd .value {
   text-decoration: underline dotted;
   text-underline-offset: 2px;
+}
+
+
+.pf1cm .pf1cm-list .pf1cm-weapon {
+  flex: 0 1 11rem;
+  min-width: 0;
+  height: 1.6rem;
+}
+
+.pf1cm-disarm .pf1cm-pick {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.pf1cm-disarm .pf1cm-pick img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  border: none;
+}
+
+.pf1cm-disarm .pf1cm-take {
+  margin-top: 0.5rem;
+}
+
+/* Outcome buttons under an attack on the card. */
+.pf1cm-outcomes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+}
+
+.pf1cm-outcomes button {
+  flex: 1 1 auto;
+}
+
+.pf1cm-outcomes p {
+  flex: 1;
+  margin: 0;
+  text-align: center;
+  opacity: 0.75;
 }

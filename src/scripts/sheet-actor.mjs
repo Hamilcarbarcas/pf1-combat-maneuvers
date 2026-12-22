@@ -1,47 +1,41 @@
-// Actor sheet: the CMB button, and the Combat Maneuvers section filter.
+// The CMB roll, and the Combat Maneuvers section header.
 
 import { MODULE_ID, SECTION_ID } from './config.mjs';
 import { maneuvers } from './registry.mjs';
 import { getOrSynthesize } from './item.mjs';
 import { ManeuverPrompt, ManeuverEditor } from './prompt.mjs';
 import { setting } from './settings.mjs';
-
-/** True when the clicked element is the CMB box rather than a weapon attack row. */
-function isCmbTarget(event) {
-  const el = event?.target;
-  if (!el?.closest) return false;
-  return !!el.closest('[data-attribute="cmb"]');
-}
+import { rememberWeapon } from './weapons.mjs';
 
 /**
- * Intercept the CMB roll.
+ * Ask which maneuver before a CMB roll that does not name one.
  *
- * A renderActorSheet hook binds after PF1's own jQuery handler and so cannot
- * pre-empt it - stopImmediatePropagation from a later-bound handler does not
- * un-run an earlier one - which is why this is a wrap rather than a rebind.
+ * ActorPF#rollAttack is what the sheet's CMB boxes and hotbar macros call. PF1 has no
+ * hook before it builds its item, so this is a wrapper.
+ *
+ * @this {ActorPF}
  */
-async function onRollAttack(wrapped, event, ...rest) {
-  if (!setting('promptOnCmbClick') || !isCmbTarget(event)) return wrapped(event, ...rest);
+async function rollAttack(wrapped, options = {}, ...rest) {
+  if (options.maneuver !== true || !this.isOwner || this.system.config?.noManeuvers || !setting('promptOnCmbClick')) {
+    return wrapped(options, ...rest);
+  }
 
-  event.preventDefault();
-
-  const actor = this.actor;
-  if (actor?.system?.config?.noManeuvers) return;
-
-  const token = this.token ?? this.activeToken ?? null;
-  const choice = await ManeuverPrompt.open(actor, token);
+  const { maneuver: _any, ranged: _ranged, ability: _ability, ...useOptions } = options;
+  const choice = await ManeuverPrompt.open(this, useOptions.token ?? null);
   if (!choice) return;
 
   // A hand-made maneuver rolls its own item; it has no registry entry behind it.
-  if (choice.itemId) return actor.items.get(choice.itemId)?.use({ token });
+  if (choice.itemId) return this.items.get(choice.itemId)?.use(useOptions);
 
-  // Generic: no maneuver id, so no cmb.<id> bonuses and plain CMD on the card.
-  if (!choice.maneuver) return actor.rollAttack({ maneuver: true, token });
+  // An id PF1 does not know gives a single maneuver action with no maneuver type:
+  // no cmb.<id> bonuses, and plain CMD on the card.
+  if (!choice.maneuver) return wrapped({ ...options, maneuver: 'generic' }, ...rest);
 
-  const item = getOrSynthesize(actor, choice.maneuver);
+  const item = getOrSynthesize(this, choice.maneuver, { weapon: choice.weapon });
   if (!item) return;
+  if (choice.weapon !== undefined) await rememberWeapon(this, choice.maneuver, choice.weapon);
 
-  const result = await item.use({ token });
+  const result = await item.use(useOptions);
 
   const entry = maneuvers.get(choice.maneuver);
   if (entry?.onUse) {
@@ -55,31 +49,13 @@ async function onRollAttack(wrapped, event, ...rest) {
   return result;
 }
 
-/**
- * Claim maneuver items for the Combat Maneuvers section, and only when they are
- * meant to be shown.
- *
- * Because the maneuver subtype matches no stock section's filters, an unticked
- * maneuver falls through the sheet's section lookup entirely and is simply absent
- * from the tab, rather than being picked up by the weapon-like section.
- */
-function applySectionFilter(wrapped, item, section) {
-  if (section?.id !== SECTION_ID) return wrapped(item, section);
-  if (!wrapped(item, section)) return false;
-  return item.document?.system?.showInCombat !== false;
-}
-
-/**
- * The Combat Maneuvers section header gets a control that opens the maneuver
- * manager. The header's controls cell is only drawn for owners.
- */
+/** Add the maneuver manager to the section header. PF1 draws its controls in Edit mode only. */
 function onRenderActorSheet(app, html) {
   const actor = app.actor;
   if (!actor || actor.system?.config?.noManeuvers) return;
 
-  const root = html instanceof HTMLElement ? html : html?.[0];
-  const controls = root?.querySelector(
-    `.tab.combat ol.item-list[data-list="${SECTION_ID}"] > .item-list-header > .item-controls`
+  const controls = html.querySelector(
+    `ol.item-list[data-list="${SECTION_ID}"] > .item-list-header > .item-controls`
   );
   if (!controls || controls.querySelector('.pf1cm-manage')) return;
 
@@ -95,19 +71,14 @@ function onRenderActorSheet(app, html) {
 }
 
 export function registerActorSheet() {
-  libWrapper.register(
-    MODULE_ID,
-    'pf1.applications.actor.ActorSheetPF.prototype._onRollAttack',
-    onRollAttack,
-    'MIXED'
-  );
+  Hooks.on('renderActorSheetPF', onRenderActorSheet);
 
-  libWrapper.register(
-    MODULE_ID,
-    'pf1.applications.actor.ActorSheetPF.prototype._applySectionFilter',
-    applySectionFilter,
-    'MIXED'
-  );
-
-  Hooks.on('renderActorSheet', onRenderActorSheet);
+  if (!game.modules.get('lib-wrapper')?.active) {
+    console.error('[pf1-combat-maneuvers] libWrapper is not active. Clicking CMB opens no maneuver prompt.');
+    Hooks.once('ready', () =>
+      ui.notifications.error(game.i18n.localize('PF1CM.Warning.NoLibWrapper'), { permanent: true })
+    );
+    return;
+  }
+  libWrapper.register(MODULE_ID, 'pf1.documents.ActorPF.prototype.rollAttack', rollAttack, 'MIXED');
 }

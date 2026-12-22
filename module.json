@@ -1,7 +1,7 @@
 {
   "id": "pf1-combat-maneuvers",
   "title": "PF1 Combat Maneuvers",
-  "description": "Makes Pathfinder 1e combat maneuvers into first-class, individually addressable things: a registry of maneuver types, per-maneuver CMB and CMD change targets, a maneuver picker on the CMB button, a Combat Maneuvers category on the combat tab, and automatic weapon-type/group tagging so bonus modules can target a single maneuver.",
+  "description": "Builds on PF1's combat maneuvers: a maneuver picker on the CMB button, bonuses to CMD against a single maneuver, a Combat Maneuvers category on the combat tab, and automatic weapon-type and group tags so bonus modules can target one maneuver.",
   "authors": [
     {
       "name": "Hamilcarbarcas",
@@ -10,21 +10,24 @@
   ],
   "version": "0.0.0",
   "compatibility": {
-    "minimum": "13",
-    "verified": "13"
+    "minimum": "14",
+    "verified": "14.371"
   },
   "relationships": {
     "systems": [
       {
         "id": "pf1",
-        "type": "system"
+        "type": "system",
+        "compatibility": {
+          "minimum": "12.0"
+        }
       }
     ],
     "requires": [
       {
         "id": "lib-wrapper",
         "type": "module",
-        "reason": "Used to extend PF1's change-target resolution, actor data preparation and actor sheet safely, so the mod coexists with other modules that touch the same methods."
+        "reason": "Used to ask for the maneuver when a CMB roll starts, alongside other modules that change the same roll."
       }
     ],
     "recommends": [

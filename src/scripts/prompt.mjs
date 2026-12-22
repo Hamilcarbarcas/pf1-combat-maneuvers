@@ -1,17 +1,25 @@
 // The maneuver picker shown when the CMB box is clicked.
 //
-// Rows are not read off the registry directly: each entry is asked for the rows it
-// contributes in the actor's current state, and the results are flattened. Every
-// shipped maneuver returns exactly one row, so today this is indistinguishable from
-// a straight map - but a state-dependent maneuver (grapple, in Phase 2) can offer a
-// different set without the picker needing to know anything about it.
+// Each registry entry is asked for the rows it contributes in the actor's current state,
+// so a maneuver registered with `resolveOptions` can offer a different set.
 
 import { maneuvers } from './registry.mjs';
 import { getManeuverCMB } from './changes.mjs';
-import { findManeuverItem, getCustomManeuvers, materialize, syncActorTraits } from './item.mjs';
+import {
+  findManeuverItem,
+  getCustomManeuvers,
+  getManeuverId,
+  getOrSynthesize,
+  materialize,
+  syncActorTraits,
+} from './item.mjs';
 import { setting } from './settings.mjs';
+import { attackModifier, defaultWeapon, maneuverWeapons } from './weapons.mjs';
 
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ''));
+
+/** Window id suffix. Unlinked tokens share an actor id, not a uuid. */
+const idOf = (actor) => actor.uuid.replaceAll('.', '-');
 
 const fmt = (n) => (n >= 0 ? `+${n}` : `${n}`);
 
@@ -33,6 +41,8 @@ export class ManeuverPrompt extends foundry.applications.api.ApplicationV2 {
   #resolve;
   #settled = false;
   #filter = '';
+  /** @type {Map<string, ItemPF|null>} maneuver id -> the weapon picked in its row */
+  #weapons = new Map();
 
   constructor({ actor, token, resolve, ...options } = {}) {
     super(options);
@@ -54,8 +64,8 @@ export class ManeuverPrompt extends foundry.applications.api.ApplicationV2 {
         actor,
         token,
         resolve,
-        id: `pf1cm-prompt-${actor.id}`,
-      }).render(true);
+        id: `pf1cm-prompt-${idOf(actor)}`,
+      }).render({ force: true });
     });
   }
 
@@ -84,13 +94,13 @@ export class ManeuverPrompt extends foundry.applications.api.ApplicationV2 {
       }
     }
 
-    // Maneuvers made by hand with the combat tab's + button. They have no registry
-    // entry, so they are rolled by item rather than by maneuver id.
+    // Hand-made maneuvers and variants, rolled by item rather than by maneuver id.
     for (const item of getCustomManeuvers(this.#actor)) {
       rows.push({
         id: item.id,
         maneuver: null,
         itemId: item.id,
+        bonusId: getManeuverId(item),
         label: item.name,
         img: item.img,
         generic: false,
@@ -99,9 +109,32 @@ export class ManeuverPrompt extends foundry.applications.api.ApplicationV2 {
 
     return rows.map((row) => ({
       ...row,
-      mod: getManeuverCMB(this.#actor, row.maneuver),
+      ...this.#weaponOf(row),
       custom: !!row.itemId || !!(row.maneuver && findManeuverItem(this.#actor, row.maneuver)),
     }));
+  }
+
+  /** The row's modifier, with the weapons it can use and the one picked. */
+  #weaponOf({ maneuver, bonusId }) {
+    const actor = this.#actor;
+    const weapons = maneuver ? maneuverWeapons(actor, maneuver) : [];
+    if (weapons.length && !this.#weapons.has(maneuver)) this.#weapons.set(maneuver, defaultWeapon(actor, maneuver));
+    const weapon = weapons.length ? this.#weapons.get(maneuver) : null;
+    const mod = weapon
+      ? attackModifier(getOrSynthesize(actor, maneuver, { weapon }).defaultAction)
+      : getManeuverCMB(actor, maneuver ?? bonusId);
+    return { weapons, weapon, mod };
+  }
+
+  #weaponSelect({ weapons, weapon }) {
+    if (!weapons.length) return '';
+    const option = (value, label, on) => `<option value="${esc(value)}"${on ? ' selected' : ''}>${esc(label)}</option>`;
+    const options = [
+      option('', game.i18n.localize('PF1CM.Prompt.Unarmed'), !weapon),
+      ...weapons.map((w) => option(w.id, w.name, w === weapon)),
+    ];
+    const label = esc(game.i18n.localize('PF1CM.Prompt.With'));
+    return `<select class="pf1cm-weapon" data-tooltip aria-label="${label}">${options.join('')}</select>`;
   }
 
   async _renderHTML() {
@@ -115,6 +148,7 @@ export class ManeuverPrompt extends foundry.applications.api.ApplicationV2 {
       <li class="pf1cm-row${row.generic ? ' pf1cm-generic' : ''}" data-option="${esc(row.id)}" data-maneuver="${esc(row.maneuver ?? '')}" data-item="${esc(row.itemId ?? '')}">
         <img class="pf1cm-icon" src="${esc(row.img)}" alt="">
         <span class="pf1cm-label">${esc(row.label)}${row.custom ? ' <i class="fa-solid fa-pen-to-square pf1cm-custom" data-tooltip="PF1CM.Prompt.Customized"></i>' : ''}</span>
+        ${this.#weaponSelect(row)}
         <span class="pf1cm-mod">${esc(fmt(row.mod))}</span>
       </li>`
       )
@@ -142,13 +176,25 @@ export class ManeuverPrompt extends foundry.applications.api.ApplicationV2 {
 
     for (const li of content.querySelectorAll('.pf1cm-row')) {
       li.addEventListener('click', () => this.#choose(li.dataset));
+      const select = li.querySelector('.pf1cm-weapon');
+      select?.addEventListener('click', (ev) => ev.stopPropagation());
+      select?.addEventListener('change', () => {
+        this.#weapons.set(li.dataset.maneuver, this.#actor.items.get(select.value) ?? null);
+        this.render();
+      });
     }
   }
 
   #choose({ option, maneuver, item }) {
     if (this.#settled) return;
     this.#settled = true;
-    this.#resolve?.({ id: option, maneuver: maneuver || null, itemId: item || null });
+    this.#resolve?.({
+      id: option,
+      maneuver: maneuver || null,
+      itemId: item || null,
+      // Undefined when the maneuver had no weapon to pick.
+      weapon: this.#weapons.get(maneuver),
+    });
     this.close();
   }
 
@@ -164,8 +210,7 @@ export class ManeuverPrompt extends foundry.applications.api.ApplicationV2 {
 /**
  * The maneuver manager, opened from the Combat Maneuvers section header.
  *
- * Lists every registered maneuver with its materialization state, so the item for
- * one can be opened for editing, or shown on the combat tab, without hunting for it.
+ * Lists every registered maneuver; editing one creates its item first when needed.
  */
 export class ManeuverEditor extends foundry.applications.api.ApplicationV2 {
   static DEFAULT_OPTIONS = {
@@ -188,11 +233,10 @@ export class ManeuverEditor extends foundry.applications.api.ApplicationV2 {
   }
 
   static async open(actor) {
-    // Bring any already-created items up to date with the registry. Scoped to this
-    // one actor and only to items that already exist, rather than sweeping the
-    // world on load - nothing should be written to an actor nobody has touched.
+    // Only this actor, and only items that already exist: nothing is written to an actor
+    // nobody has touched.
     if (setting('autoSyncTraits') && actor?.isOwner) await syncActorTraits(actor);
-    return new ManeuverEditor({ actor, id: `pf1cm-editor-${actor.id}` }).render(true);
+    return new ManeuverEditor({ actor, id: `pf1cm-editor-${idOf(actor)}` }).render({ force: true });
   }
 
   get title() {
@@ -205,12 +249,9 @@ export class ManeuverEditor extends foundry.applications.api.ApplicationV2 {
       return `
       <li class="pf1cm-row" data-maneuver="${esc(entry.id)}">
         <img class="pf1cm-icon" src="${esc(entry.img)}" alt="">
-        <span class="pf1cm-label">${esc(entry.label)}</span>
-        <label class="pf1cm-toggle" data-tooltip="PF1CM.Editor.ShowInCombat">
-          <input type="checkbox" data-action="combat" ${item?.system?.showInCombat ? 'checked' : ''}>
-        </label>
-        <a class="pf1cm-edit" data-action="edit" data-tooltip="PF1CM.Editor.Edit">
-          <i class="fa-solid fa-pen-to-square"></i>
+        <span class="pf1cm-label">${esc(entry.label)}${item ? ' <i class="fa-solid fa-pen-to-square pf1cm-custom" data-tooltip="PF1CM.Prompt.Customized"></i>' : ''}</span>
+        <a class="pf1cm-edit" data-tooltip="PF1CM.Editor.Edit">
+          <i class="fa-solid fa-pen-to-square" inert></i>
         </a>
       </li>`;
     });
@@ -227,21 +268,9 @@ export class ManeuverEditor extends foundry.applications.api.ApplicationV2 {
     for (const li of content.querySelectorAll('.pf1cm-row')) {
       const id = li.dataset.maneuver;
 
-      li.querySelector('[data-action="edit"]')?.addEventListener('click', async () => {
+      li.querySelector('.pf1cm-edit')?.addEventListener('click', async () => {
         const item = await materialize(this.#actor, id);
-        item?.sheet.render(true);
-        this.render();
-      });
-
-      li.querySelector('[data-action="combat"]')?.addEventListener('change', async (ev) => {
-        const show = ev.currentTarget.checked;
-        // Ticking the box is a customization, so it materializes the item.
-        const item = await materialize(this.#actor, id);
-        if (!item) {
-          ev.currentTarget.checked = !show;
-          return;
-        }
-        await item.update({ 'system.showInCombat': show });
+        item?.sheet.render({ force: true });
         this.render();
       });
     }
